@@ -30,6 +30,14 @@ def _require_progress(progress: bool) -> bool:
     return progress
 
 
+def _dialog_is_ahead(dialog_date, latest) -> bool | None:
+    """True when the dialog is strictly newer. None if the two cannot be ordered."""
+    try:
+        return dialog_date > latest
+    except TypeError:
+        return None
+
+
 class TelegramDownloader(metaclass=Singleton):
     """
     Telegram downloader for synchronizing all chats with local cache.
@@ -115,9 +123,18 @@ class TelegramDownloader(metaclass=Singleton):
                     outdated_chats.append((dialog, "Cache error"))
                     continue
             else:
-                # JSON not implemented - mark all chats as needing update
-                outdated_chats.append((dialog, "JSON storage - always update"))
-                continue
+                try:
+                    latest_cached_date = self.cache._json_latest_saved_date(chat_id)
+                except Exception as e:
+                    logger.debug(f"Error reading JSON cache for chat {chat_id}: {e}")
+                    outdated_chats.append((dialog, "Cache error"))
+                    continue
+                if latest_cached_date is None:
+                    outdated_chats.append((dialog, "Empty JSON cache"))
+                    continue
+                if _dialog_is_ahead(dialog_date, latest_cached_date) is None:
+                    outdated_chats.append((dialog, "JSON date is not comparable"))
+                    continue
 
             # Compare with dialog date
             if dialog_date > latest_cached_date:
@@ -145,16 +162,20 @@ class TelegramDownloader(metaclass=Singleton):
         """
         logger.debug(f"Downloading chat {chat_id}...")
 
-        # Get current message count if using MongoDB
+        # Count before the fetch. Mongo uses the range count. JSON uses saved ids,
+        # so a follow-up that returns the whole file is not reported as all new.
         initial_count = 0
+        json_ids_before = None
         if self.cache.mongo_enabled:
             try:
                 _, _, initial_count = await self.cache._get_message_range(chat_id)
             except Exception:
                 initial_count = 0  # Fallback if error
+        else:
+            json_ids_before = self.cache._json_saved_message_ids(chat_id)
 
         # Trigger message download (this will handle incremental updates automatically)
-        messages = await self.cache.get_raw_messages(chat_id, limit=limit, **kwargs)
+        await self.cache.get_raw_messages(chat_id, limit=limit, **kwargs)
 
         # Calculate new messages downloaded
         if self.cache.mongo_enabled:
@@ -164,8 +185,8 @@ class TelegramDownloader(metaclass=Singleton):
             except Exception:
                 new_messages = 0  # Can't determine new vs existing
         else:
-            # For JSON files, we can't easily determine new vs existing
-            new_messages = len(messages)
+            json_ids_after = self.cache._json_saved_message_ids(chat_id)
+            new_messages = len(json_ids_after - json_ids_before)
 
         logger.debug(f"Downloaded {new_messages} new messages for chat {chat_id}")
         return new_messages

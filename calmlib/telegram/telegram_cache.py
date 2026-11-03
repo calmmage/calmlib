@@ -1152,6 +1152,18 @@ class TelegramCache(metaclass=Singleton):
             )
 
         if len(messages) < limit:
+            # A saved JSON row has no Mongo range. Do not call _get_message_range:
+            # that raises NotImplementedError and the downloader then counts the
+            # chat as an error even when the file already holds the messages.
+            # Newer rows are loaded by _load_newer_messages. Older history than
+            # the saved rows stays unloaded.
+            if not self.mongo_enabled and messages:
+                logger.debug(
+                    f"JSON cache for chat {chat_id} has {len(messages)} saved "
+                    f"messages; server total {limit} is not a reason to backfill"
+                )
+                return messages
+
             # need to load the rest of the messages
             offset += len(messages)
             limit -= len(messages)
@@ -1159,15 +1171,18 @@ class TelegramCache(metaclass=Singleton):
                 f"Need to load more messages. New target parameters: limit={limit}, offset={offset}"
             )
 
-            # Use offset_date to start from oldest cached message if available
-            min_date_mongo, _, count = await self._get_message_range(chat_id)
+            if self.mongo_enabled:
+                # Use offset_date to start from oldest cached message if available
+                min_date_mongo, _, count = await self._get_message_range(chat_id)
+                offset_date = min_date_mongo if count > 0 else None
+            else:
+                # Empty JSON file: same fetch as a miss. There is no oldest date.
+                offset_date = None
             older_messages = await self._get_raw_messages(
                 chat_id,
                 limit=limit,
                 offset=offset,
-                offset_date=min_date_mongo
-                if count > 0
-                else None,  # Start from oldest cached DATE
+                offset_date=offset_date,
             )
             logger.debug(
                 f"Loaded {len(older_messages)} older messages for chat {chat_id}"
@@ -1223,6 +1238,48 @@ class TelegramCache(metaclass=Singleton):
             f"Removed {duplicates_count} duplicate messages, {len(result)} unique messages remain"
         )
         return result
+
+    @staticmethod
+    def _parse_stored_message_date(value):
+        """Datetime from a saved message row. Telethon writes an ISO string."""
+        if isinstance(value, datetime.datetime):
+            return value
+        if isinstance(value, str) and value:
+            try:
+                return datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError:
+                return None
+        return None
+
+    def _json_message_rows(self, chat_id: int) -> list:
+        """Rows already in the JSON cache. Missing file is an empty list."""
+        path = self._get_messages_json_path(chat_id)
+        if not path.exists():
+            return []
+        with path.open("r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        if not isinstance(data, list):
+            raise ValueError(f"JSON message cache {path} is not a list")
+        return data
+
+    def _json_saved_message_ids(self, chat_id: int) -> set:
+        return {
+            row["id"]
+            for row in self._json_message_rows(chat_id)
+            if isinstance(row, dict) and "id" in row
+        }
+
+    def _json_latest_saved_date(self, chat_id: int) -> datetime.datetime | None:
+        latest = None
+        for row in self._json_message_rows(chat_id):
+            if not isinstance(row, dict):
+                continue
+            parsed = self._parse_stored_message_date(row.get("date"))
+            if parsed is None:
+                continue
+            if latest is None or parsed > latest:
+                latest = parsed
+        return latest
 
     async def _has_cached_messages(self, chat_id: int) -> bool:
         if self.mongo_enabled:
