@@ -1,3 +1,5 @@
+import asyncio
+
 from loguru import logger
 from telethon import TelegramClient
 from telethon.tl.custom.dialog import Dialog
@@ -7,6 +9,26 @@ from calmlib.telegram.telegram_cache import TelegramCache
 from calmlib.utils import Singleton
 from calmlib.utils.env_discovery import find_calmmage_env_key
 
+# Downloader knobs. get_raw_messages treats any other kwarg as an uncached
+# provider request, so these must never be forwarded, and this call must not
+# write TelegramCache.enable_tqdm.
+_OUTER_CALL_KEYS = frozenset({"concurrency", "progress"})
+
+
+def _require_concurrency(concurrency: int) -> int:
+    """A positive int. Default 1 is sequential; 5 is the useful explicit bound."""
+    if isinstance(concurrency, bool) or not isinstance(concurrency, int):
+        raise ValueError(f"concurrency must be an int >= 1, got {concurrency!r}")
+    if concurrency < 1:
+        raise ValueError(f"concurrency must be >= 1, got {concurrency}")
+    return concurrency
+
+
+def _require_progress(progress: bool) -> bool:
+    if not isinstance(progress, bool):
+        raise ValueError(f"progress must be True or False, got {progress!r}")
+    return progress
+
 
 class TelegramDownloader(metaclass=Singleton):
     """
@@ -14,8 +36,8 @@ class TelegramDownloader(metaclass=Singleton):
 
     Features:
     - Smart incremental updates (only downloads chats with new messages)
-    - Progress tracking with tqdm
-    - Leverages existing TelegramCache infrastructure
+    - One outer tqdm bar by default; progress=False skips that bar only
+    - Optional bounded concurrency on the existing cache client (default 1)
     """
 
     def __init__(
@@ -153,6 +175,9 @@ class TelegramDownloader(metaclass=Singleton):
         limit_per_chat: int | None = None,
         only_outdated: bool = True,
         chat_filters: dict | None = None,
+        *,
+        concurrency: int = 1,
+        progress: bool = True,
         **kwargs,
     ) -> dict:
         """
@@ -162,12 +187,35 @@ class TelegramDownloader(metaclass=Singleton):
             limit_per_chat: Maximum messages per chat (None = all)
             only_outdated: If True, only update chats that need it
             chat_filters: Filters to apply (min_users, max_users, is_owned, etc.)
-            **kwargs: Additional arguments passed to download_chat
+            concurrency: In-flight download_chat calls on this cache's client.
+                Default 1 keeps the old one-at-a-time order. An explicit 5 is a
+                pool of 5 tasks, not 5 threads, processes, sessions or clients.
+                The pool size is min(concurrency, selected dialogs): dialogs are
+                not each given their own task. Values below 1 are rejected.
+            progress: Outer tqdm bar for this call. True (default) creates it
+                and closes it on success, on a raised error, and on cancellation.
+                False does not construct the bar. Either way the cache's own
+                enable_tqdm / inner bars are left alone.
+            **kwargs: Forwarded to download_chat, then to the cache. concurrency
+                and progress are not included. A new unknown kwarg still makes
+                get_raw_messages skip the cache, same as before.
 
         Returns:
-            Dictionary with download statistics
+            Dictionary with download statistics. A per-chat error increments
+            errors and the other selected chats still run. Nothing is retried.
+            Cancellation cancels the pool and raises; it does not return partial
+            stats or start a second download.
         """
+        concurrency = _require_concurrency(concurrency)
+        progress = _require_progress(progress)
+        download_kwargs = {
+            key: value for key, value in kwargs.items() if key not in _OUTER_CALL_KEYS
+        }
+
         logger.info("Starting bulk chat download...")
+        logger.debug(
+            f"Outer progress {'on' if progress else 'off'}; concurrency {concurrency}"
+        )
 
         # Get list of chats to download
         if only_outdated:
@@ -223,35 +271,14 @@ class TelegramDownloader(metaclass=Singleton):
             logger.info("No chats to process")
             return stats
 
-        progress_bar = tqdm(dialogs_to_process, desc="Downloading chats", unit="chat")
-
-        for dialog in progress_bar:
-            chat_id = dialog.entity.id
-            chat_title = getattr(
-                dialog.entity,
-                "title",
-                getattr(dialog.entity, "first_name", f"Chat {chat_id}"),
-            )
-
-            try:
-                progress_bar.set_description(f"Downloading: {chat_title[:30]}")
-
-                new_messages = await self.download_chat(
-                    chat_id, limit=limit_per_chat, **kwargs
-                )
-
-                stats["total_new_messages"] += new_messages
-                stats["processed_chats"] += 1
-
-                if new_messages == 0:
-                    stats["skipped"] += 1
-
-            except Exception as e:
-                logger.error(f"Error downloading chat {chat_id} ({chat_title}): {e}")
-                stats["errors"] += 1
-                continue
-
-        progress_bar.close()
+        await self._download_selected(
+            dialogs_to_process,
+            limit_per_chat=limit_per_chat,
+            concurrency=concurrency,
+            progress=progress,
+            download_kwargs=download_kwargs,
+            stats=stats,
+        )
 
         logger.info(
             f"Download complete! Processed {stats['processed_chats']} chats, "
@@ -261,9 +288,100 @@ class TelegramDownloader(metaclass=Singleton):
 
         return stats
 
+    async def _download_selected(
+        self,
+        dialogs_to_process: list,
+        *,
+        limit_per_chat: int | None,
+        concurrency: int,
+        progress: bool,
+        download_kwargs: dict,
+        stats: dict,
+    ) -> None:
+        """Run at most `concurrency` download_chat calls. One pool, one client."""
+        # Taken dialogs stay taken. Cancellation does not put them back.
+        queue: asyncio.Queue = asyncio.Queue()
+        for dialog in dialogs_to_process:
+            queue.put_nowait(dialog)
+
+        worker_count = min(concurrency, len(dialogs_to_process))
+        stats_lock = asyncio.Lock()
+
+        async def worker(progress_bar) -> None:
+            while True:
+                try:
+                    dialog = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                await self._download_one_dialog(
+                    dialog,
+                    limit_per_chat=limit_per_chat,
+                    download_kwargs=download_kwargs,
+                    stats=stats,
+                    stats_lock=stats_lock,
+                    progress_bar=progress_bar,
+                )
+
+        progress_bar = None
+        try:
+            if progress:
+                progress_bar = tqdm(
+                    total=len(dialogs_to_process),
+                    desc="Downloading chats",
+                    unit="chat",
+                )
+            async with asyncio.TaskGroup() as tg:
+                for index in range(worker_count):
+                    tg.create_task(
+                        worker(progress_bar), name=f"telegram-downloader-{index}"
+                    )
+        finally:
+            if progress_bar is not None:
+                progress_bar.close()
+
+    async def _download_one_dialog(
+        self,
+        dialog,
+        *,
+        limit_per_chat: int | None,
+        download_kwargs: dict,
+        stats: dict,
+        stats_lock: asyncio.Lock,
+        progress_bar,
+    ) -> None:
+        chat_id = dialog.entity.id
+        chat_title = getattr(
+            dialog.entity,
+            "title",
+            getattr(dialog.entity, "first_name", f"Chat {chat_id}"),
+        )
+        try:
+            if progress_bar is not None:
+                progress_bar.set_description(f"Downloading: {chat_title[:30]}")
+            new_messages = await self.download_chat(
+                chat_id, limit=limit_per_chat, **download_kwargs
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.error(f"Error downloading chat {chat_id} ({chat_title}): {e}")
+            async with stats_lock:
+                stats["errors"] += 1
+        else:
+            async with stats_lock:
+                stats["total_new_messages"] += new_messages
+                stats["processed_chats"] += 1
+                if new_messages == 0:
+                    stats["skipped"] += 1
+        if progress_bar is not None:
+            progress_bar.update(1)
+
     async def sync_all(self, **kwargs) -> dict:
         """
         Convenience method to sync all chats (alias for download_all_chats).
+
+        concurrency and progress are the same per-call knobs as download_all_chats.
+        They are not forwarded to the cache.
 
         Args:
             **kwargs: Arguments passed to download_all_chats

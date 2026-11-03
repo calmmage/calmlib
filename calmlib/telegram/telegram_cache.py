@@ -1,4 +1,5 @@
 import datetime
+import inspect
 import json
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,119 @@ _MESSAGE_CLASSES = {
     "MessageService": MessageService,
     "MessageEmpty": MessageEmpty,
 }
+
+_TL_BY_NAME = None
+_REQUIRED_TL_PARAMS = {}
+
+
+def _tl_class(type_name: str):
+    """Telethon class for a stored "_" name. Built once from the layer table."""
+    global _TL_BY_NAME
+    if _TL_BY_NAME is None:
+        from telethon.tl.alltlobjects import tlobjects
+
+        by_name = {}
+        for cls in tlobjects.values():
+            by_name.setdefault(cls.__name__, cls)
+        _TL_BY_NAME = by_name
+    return _TL_BY_NAME.get(type_name)
+
+
+def _reconstruct_tl_class(type_name: str):
+    """Class `reconstruct_tl_object` instantiates for a stored "_" name.
+
+    `tl.types` wins when the name exists there. The layer table is the
+    fallback for containers that live in another module, such as
+    `messages.DialogFilters`. Required-field inference uses this same class.
+    """
+    cls = getattr(tl_types, type_name, None)
+    if cls is not None:
+        return cls
+    return _tl_class(type_name)
+
+
+def _required_tl_params(type_name: str) -> frozenset:
+    """Constructor arguments with no default. Omitting them cannot round-trip."""
+    cached = _REQUIRED_TL_PARAMS.get(type_name)
+    if cached is not None:
+        return cached
+    tl_class = _reconstruct_tl_class(type_name)
+    names = []
+    if tl_class is not None:
+        try:
+            params = inspect.signature(tl_class.__init__).parameters
+        except (TypeError, ValueError):
+            params = {}
+        for name, param in params.items():
+            if name == "self":
+                continue
+            if param.kind in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                continue
+            if param.default is inspect.Parameter.empty:
+                names.append(name)
+    required = frozenset(names)
+    _REQUIRED_TL_PARAMS[type_name] = required
+    return required
+
+
+def _annotation_includes_str(annotation) -> bool:
+    if annotation is str:
+        return True
+    origin = getattr(annotation, "__origin__", None)
+    if origin is not None:
+        return any(
+            arg is not type(None) and _annotation_includes_str(arg)
+            for arg in getattr(annotation, "__args__", ()) or ()
+        )
+    return any(arg is str for arg in getattr(annotation, "__args__", ()) or ())
+
+
+def _preserve_required_tl_field(container, key, value) -> bool:
+    if not isinstance(container, dict):
+        return False
+    type_name = container.get("_")
+    if not isinstance(type_name, str):
+        return False
+    if key in _required_tl_params(type_name):
+        return True
+    # to_dict keeps "" and None apart. Optional[str] defaults to None, and
+    # Message._bytes rejects message=None. Optional [] is not kept: to_dict
+    # already writes [] for a missing vector, so keeping it would turn None
+    # into [].
+    if type(value) is not str or value != "":
+        return False
+    tl_class = _reconstruct_tl_class(type_name)
+    if tl_class is None:
+        return False
+    try:
+        param = inspect.signature(tl_class.__init__).parameters.get(key)
+    except (TypeError, ValueError):
+        return False
+    if param is None:
+        return False
+    return _annotation_includes_str(param.annotation)
+
+
+def _cleaned_tl_dict(obj, none_entities):
+    """Clean empty fields before Telethon's JSON encoding.
+
+    b"" is still bytes here, so it is not removed as "". Encoding then writes
+    that empty bytes as "". Required arguments and optional str fields stay.
+    Cleaning the encoded JSON again is not this save path: "" would then
+    match the empty-string sentinel, including base64 of b"".
+    """
+    data = obj.to_dict()
+    cleanup_none(
+        data,
+        none_entities=none_entities,
+        preserve=_preserve_required_tl_field,
+    )
+    encoder = inspect.signature(type(obj).to_json).parameters["default"].default
+    return json.loads(json.dumps(data, default=encoder))
+
 
 class _BoundClientContext:
     """The cache's Telethon client. The first open checks who is logged in.
@@ -171,6 +285,7 @@ class TelegramCache(metaclass=Singleton):
     def mongo_client(self):
         if not hasattr(self, "_mongo_client"):
             from pymongo import AsyncMongoClient
+
             self._mongo_client = AsyncMongoClient(self.mongo_conn_str)
         return self._mongo_client
 
@@ -276,10 +391,9 @@ class TelegramCache(metaclass=Singleton):
 
         output_file = Path(output_path)
         with open(output_file, "w", encoding="utf-8") as f:
-            filters_json = filters.to_json()
-            assert filters_json is not None
-            filters_data = json.loads(filters_json)
-            cleanup_none(filters_data, none_entities=(None, "", [], {}, False))
+            filters_data = _cleaned_tl_dict(
+                filters, none_entities=(None, "", [], {}, False)
+            )
             f.write(json.dumps(filters_data, indent=2, ensure_ascii=False))
 
         logger.debug(f"Saved dialog filters to {output_file}")
@@ -293,10 +407,11 @@ class TelegramCache(metaclass=Singleton):
         filters_json = input_path.read_text()
         filters_data = json.loads(filters_json)
 
-        type_name = filters_data.pop("_")
-        assert type_name == "DialogFilters"
-
-        filters = DialogFilters(**filters_data)
+        filters = TelegramCache.reconstruct_tl_object(filters_data)
+        if not isinstance(filters, DialogFilters):
+            raise TypeError(
+                "dialog filter cache did not reconstruct as DialogFilters"
+            )
         logger.debug(f"Loaded {len(filters.filters)} DialogFilters from cache")
 
         return filters
@@ -348,10 +463,9 @@ class TelegramCache(metaclass=Singleton):
 
         result = []
         for entity in entities:
-            entity_json = entity.to_json()
-            assert entity_json is not None
-            entity_data = json.loads(entity_json)
-            cleanup_none(entity_data, none_entities=(None, "", [], {}, False))
+            entity_data = _cleaned_tl_dict(
+                entity, none_entities=(None, "", [], {}, False)
+            )
             result.append(entity_data)
 
         json.dump(
@@ -370,22 +484,22 @@ class TelegramCache(metaclass=Singleton):
         entity_dicts = json.load(input_path.open("r"))
         entities = []
         for entity_data in entity_dicts:
-            class_name = entity_data.pop("_")
+            class_name = entity_data.get("_")
             assert class_name in CHAT_ENTITY_CLASSES
 
-            # Convert nested dicts to namespace objects for dot access
-            converted_data = dict_to_namespace(entity_data)
+            namespace_src = {k: v for k, v in entity_data.items() if k != "_"}
+            converted_data = dict_to_namespace(namespace_src)
 
-            # Create the proper external class but use converted_data.__dict__ for initialization
             try:
-                entity = CHAT_ENTITY_CLASSES[class_name](**converted_data.__dict__)
-                # Store the namespace version for migration access
+                entity = TelegramCache.reconstruct_tl_object(entity_data)
+                if type(entity) is not CHAT_ENTITY_CLASSES[class_name]:
+                    raise TypeError(class_name)
+                # Kept for the old migration readers of this attribute.
                 entity._namespace_data = converted_data
             except Exception:
                 logger.error(
-                    f"Failed to parse entity {class_name}: {json.dumps(entity_data, indent=2, ensure_ascii=False)}"
+                    f"Failed to parse entity {class_name} id {namespace_src.get('id')}"
                 )
-                # Fallback: create a namespace object with the class info
                 entity = converted_data
             entities.append(entity)
 
@@ -553,8 +667,7 @@ class TelegramCache(metaclass=Singleton):
 
         docs = []
         for m in messages:
-            message_data = json.loads(m.to_json())
-            cleanup_none(message_data, none_entities=(None, [], {}, False, ""))
+            message_data = _cleaned_tl_dict(m, none_entities=(None, [], {}, False, ""))
             message_data["chat_id"] = chat_id
             message_data["_id"] = f"{chat_id}_{message_data['id']}"  # Composite key
             docs.append(message_data)
@@ -592,9 +705,7 @@ class TelegramCache(metaclass=Singleton):
         logger.debug(f"Saving {len(messages)} messages to {output_path}")
         data = []
         for m in messages:
-            message_json = m.to_json()
-            message_data = json.loads(message_json)
-            cleanup_none(message_data, none_entities=(None, [], {}, False, ""))
+            message_data = _cleaned_tl_dict(m, none_entities=(None, [], {}, False, ""))
             data.append(message_data)
 
         if output_path.exists():
@@ -691,7 +802,7 @@ class TelegramCache(metaclass=Singleton):
         }
 
         # Try to get the Telethon class and instantiate it
-        tl_class = getattr(tl_types, type_name, None)
+        tl_class = _reconstruct_tl_class(type_name)
         if tl_class is None:
             reconstructed_data["_"] = type_name
             return reconstructed_data
@@ -1509,10 +1620,7 @@ class TelegramCache(metaclass=Singleton):
         """Save participant User objects to JSON cache file."""
         result = []
         for user in participants:
-            user_json = user.to_json()
-            assert user_json is not None
-            user_data = json.loads(user_json)
-            cleanup_none(user_data, none_entities=(None, "", [], {}, False))
+            user_data = _cleaned_tl_dict(user, none_entities=(None, "", [], {}, False))
             result.append(user_data)
 
         path = self._participants_path(chat_id)
@@ -1530,11 +1638,15 @@ class TelegramCache(metaclass=Singleton):
         user_dicts = json.load(path.open("r", encoding="utf-8"))
         users = []
         for user_data in user_dicts:
-            class_name = user_data.pop("_", "User")
+            payload = dict(user_data)
+            payload.setdefault("_", "User")
             try:
-                user = User(**user_data)
+                user = self.reconstruct_tl_object(payload)
             except Exception:
-                logger.warning(f"Failed to parse participant: {user_data}")
+                logger.warning(f"Failed to parse participant id {user_data.get('id')}")
+                continue
+            if not isinstance(user, User):
+                logger.warning(f"Failed to parse participant id {user_data.get('id')}")
                 continue
             users.append(user)
         logger.debug(f"Loaded {len(users)} participants for chat {chat_id} from cache")

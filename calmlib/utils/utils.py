@@ -147,20 +147,74 @@ class Singleton(type):
         return cls._instances[cls]
 
 
-def cleanup_none(data: Union[Dict, List[Dict]], none_entities=(None,), skip_keys=()):
+def _matches_configured_empty(value, none_entities) -> bool:
+    """True when value is one of the caller's empty sentinels.
+
+    None and bools match by identity, so False does not delete 0.
+    Empty lists, dicts and strings match by value: a decoded [] or {}
+    is not the same object as the literal in none_entities. Any other
+    sentinel stays identity-only.
+    """
+    for entity in none_entities:
+        if value is entity:
+            return True
+        if (
+            isinstance(entity, (list, dict))
+            and len(entity) == 0
+            and type(value) is type(entity)
+            and len(value) == 0
+        ):
+            return True
+        if (
+            isinstance(entity, str)
+            and entity == ""
+            and type(value) is str
+            and value == ""
+        ):
+            return True
+    return False
+
+
+def cleanup_none(
+    data: Union[Dict, List[Dict]],
+    none_entities=(None,),
+    skip_keys=(),
+    preserve=None,
+):
+    """Drop dict keys whose values are configured empty sentinels.
+
+    The default removes only None. Callers that pass [], {}, False or ""
+    opt those in at every nested dict, including a dict that becomes empty
+    while cleaning. List items stay in place. A key in skip_keys is left
+    untouched, including its subtree. 0 is never treated as False.
+
+    preserve(container, key, value) may return True to keep a key that
+    would otherwise be removed, after its children have been cleaned.
+    """
     if isinstance(data, list):
         for item in data:
-            cleanup_none(item, skip_keys=skip_keys)
+            cleanup_none(
+                item,
+                none_entities=none_entities,
+                skip_keys=skip_keys,
+                preserve=preserve,
+            )
     elif isinstance(data, dict):
-        to_delete = set()
+        to_delete = []
         for key, value in data.items():
             if key in skip_keys:
                 continue
-            if any([value is none for none in none_entities]):
-                to_delete.add(key)
-            elif isinstance(value, (dict, list)):
-                cleanup_none(value, skip_keys=skip_keys)
-
+            if isinstance(value, (dict, list)):
+                cleanup_none(
+                    value,
+                    none_entities=none_entities,
+                    skip_keys=skip_keys,
+                    preserve=preserve,
+                )
+            if preserve is not None and preserve(data, key, value):
+                continue
+            if _matches_configured_empty(value, none_entities):
+                to_delete.append(key)
         for key in to_delete:
             del data[key]
     return data
