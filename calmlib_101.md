@@ -37,3 +37,7 @@ Setup downloads packages from PyPI. The example reads synthetic Markdown and req
 | Give a command a dry-run path | [`check_mode()`](calmlib/utils/check_mode/check_mode.py) reads `CHECK_MODE`; branch before the write. `@check_mode(allowed_modes=[...])` checks an instance’s enum mode, as shown in the [mode example](examples/e_misc/check_mode_example.py). |
 
 For exact Markdown structure, start with the parser. For semantic grouping, number the chunks in your application and pass them to `query_llm_structured` with a schema that can refer back to those IDs.
+
+## Follow the walkthrough
+
+Open `docs/try-this/index.html` in your browser from a copy of this checkout. The checklist and video are on the left, with the story of how the example came together on the right. [Agent instructions](docs/try-this/TRY-THIS.md) · [Clean-run evidence](docs/try-this/VERIFICATION.md)
