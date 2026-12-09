@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Calmlib 101 · Pick the next task</title>
+<style>
+:root{font:16px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color:#252722;background:#faf9f5}
+*{box-sizing:border-box}body{margin:0;overflow-wrap:anywhere}main{max-width:78rem;margin:auto;padding:2.2rem clamp(1rem,4vw,3.8rem) 4rem}
+h1,h2,h3,p{margin:0 0 .65rem}h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.15}h1{font-size:clamp(2rem,4.3vw,3.7rem);max-width:28ch}header p{max-width:70ch}
+.layout{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,.85fr);gap:clamp(1.2rem,4vw,4.5rem);margin-top:1.7rem}article{border-left:1px solid #d7d8ce;padding-left:clamp(1rem,3vw,2.75rem)}article p{max-width:53ch}
+section,article{min-width:0}video,img{display:block;width:100%;height:auto;border-radius:.55rem;background:#212622}video{max-height:60vh}
+h2{font-size:1.65rem}h3{font-size:1rem;margin-top:.5rem}a{color:#1b633e;text-underline-offset:3px}.links{display:flex;align-items:center;flex-wrap:wrap;gap:.75rem;margin:1rem 0}
+.entry,button{font:inherit;border-radius:.35rem;padding:.42rem .8rem}button{cursor:pointer;color:inherit;border:1px solid #b8c3b7;background:#fff}
+.entry{background:#24553b;color:white;text-decoration:none}ol{padding:0;list-style:none}.step{border-top:1px solid #d7d8ce;padding:.75rem 0}.step label{display:flex;align-items:baseline;gap:.55rem;font-weight:650;cursor:pointer}.step input{accent-color:#24553b;flex:none}
+.step p,.step figure,.step pre{margin:.45rem 0 .65rem 1.85rem}.expect{color:#355b43}pre{overflow-x:auto;overflow-wrap:normal;background:#eeeae3;padding:.7rem;border-radius:.35rem;font: .86rem/1.5 ui-monospace,monospace}.progress{font-variant-numeric:tabular-nums;color:#526253}.actions{display:flex;align-items:center;flex-wrap:wrap;gap:.8rem}.chapter{margin-top:1.5rem}.overline{font-size:.83rem;color:#576254}.jump{display:none}
+@media(max-width:720px){main{padding:1.2rem 1rem 3rem}.layout{display:block}.jump{display:inline}article{border:0;padding:0;margin-top:2rem}.step p,.step pre,.step figure{margin-left:0}video{max-height:46vh}}
+</style></head><body>
+<main><header><h1>Calmlib 101 · Pick the next task</h1><p>Turn a Markdown checklist into a terminal prompt with Calmlib. You’ll need Git, Python 3.13 with venv and pip, and a macOS or Linux shell. Setup downloads the dependencies. The demo itself runs locally with no account or API key.</p></header>
+<div class="layout"><section aria-label="Walkthrough">
+<video controls preload="metadata" playsinline src="walkthrough.mp4"></video>
+<div class="links"><a class="entry" href="https://github.com/calmmage/calmlib/pull/15" target="_blank" rel="noopener">Open the runnable repo</a><a href="TRY-THIS.md" download>Agent instructions</a><a class="jump" href="#journey">Read the journey</a></div>
+<h2>Try it yourself</h2><p>Start in a folder where you can create a new checkout. Use the same terminal for all four steps and tick each box when you see its expected result.</p>
+<div class="actions"><output class="progress" aria-live="polite"></output><button type="button" id="reset" hidden>Start over</button></div>
+<ol><li class="step" id="step-1"><label><input type="checkbox" value="1">1. Check out the guide</label><p>Clone the public repo and switch to the exact draft PR ref. If you already opened this guide from that checkout, start at step 2.</p>
+<pre><code>git clone -q https://github.com/calmmage/calmlib.git
+cd calmlib
+git fetch -q origin refs/pull/15/head
+git switch -q --detach FETCH_HEAD
+ls examples/calmlib_101.py</code></pre>
+
+
+<p class="expect"><strong>Expected result</strong> · The terminal lists examples/calmlib_101.py.</p></li><li class="step" id="step-2"><label><input type="checkbox" value="2">2. Install in a fresh environment</label><p>Run these commands from the calmlib checkout. Keep using the Python inside .venv for the rest of the walkthrough.</p>
+<pre><code>python3.13 -m venv .venv
+.venv/bin/python -m pip --disable-pip-version-check install -q . httpx pydantic-settings PyYAML
+.venv/bin/python -m pip check</code></pre>
+
+
+<p class="expect"><strong>Expected result</strong> · The final line reads “No broken requirements found.”</p></li><li class="step" id="step-3"><label><input type="checkbox" value="3">3. Select the second open task</label><p>Run the example with 2 piped to the prompt. The script parses a built-in Markdown checklist and offers its two unchecked items.</p>
+<pre><code>printf &#39;2\n&#39; | .venv/bin/python examples/calmlib_101.py</code></pre>
+
+
+<p class="expect"><strong>Expected result</strong> · The menu lists Draft the release notes and Review the demo. The last line is “Choice: Next task: Review the demo”.</p></li><li class="step" id="step-4"><label><input type="checkbox" value="4">4. Change the answer</label><p>Run the same script with 1. The Markdown and code stay the same.</p>
+<pre><code>printf &#39;1\n&#39; | .venv/bin/python examples/calmlib_101.py</code></pre>
+
+
+<p class="expect"><strong>Expected result</strong> · The same two tasks appear. The last line is “Choice: Next task: Draft the release notes”.</p></li></ol></section>
+<article id="journey"><h2>From a library rework to one working example</h2><section class="chapter"><span class="overline"><a href="#step-1">Step 1</a></span><h3>The July notes narrowed the job</h3><p>On July 6, Petr put a 101 guide on the list for a Calmlib rework. By July 24, he wanted a brief reference for the tools he would reach for again. The guide starts with the current public checkout so the names, signatures, and examples can be checked against the code readers will run.</p></section><section class="chapter"><span class="overline"><a href="#step-2">Step 2</a></span><h3>A clean install changed the setup</h3><p>The first import probe hit a missing httpx dependency. The current source also uses Python 3.12 syntax in its LLM wrapper. The setup uses Python 3.13 and names the imports the example needs, so it works from a fresh environment with no existing project packages.</p></section><section class="chapter"><span class="overline"><a href="#step-3">Step 3</a></span><h3>The checklist needed a tree walk</h3><p>Petr’s notes called out both text structure and user callbacks. The first example only inspected the parser’s top-level items and found no tasks under the heading. Walking the tree revealed the checkboxes. The script passes the unchecked items to Calmlib’s terminal input engine and validates the selection before printing it.</p></section><section class="chapter"><span class="overline"><a href="#step-4">Step 4</a></span><h3>The second run proved the answer came from the prompt</h3><p>The alternate input changes which task is printed. An unlisted choice exits with an error. The reference also points to the LiteLLM and Pydantic helpers Petr called out for titles and forms, alongside the local Telegram and logging APIs. This run exercises the Markdown and input APIs with synthetic data.</p></section></article></div></main>
+<script>
+const key='try-this:'+"calmlib-101", boxes=[...document.querySelectorAll('input[type=checkbox]')];
+const address=new URL(location.href);
+try {let saved;try{saved=localStorage.getItem(key)}catch{}const checked=JSON.parse(saved||address.searchParams.get('steps')||'[]'); boxes.forEach(b=>{b.checked=checked.includes(b.value)});}catch{}
+function show(){const checked=boxes.filter(b=>b.checked).map(b=>b.value);document.querySelector('output').textContent=checked.length+' / '+boxes.length;document.querySelector('#reset').hidden=!checked.length;try{localStorage.setItem(key,JSON.stringify(checked))}catch{try{if(checked.length)address.searchParams.set('steps',JSON.stringify(checked));else address.searchParams.delete('steps');history.replaceState(null,'',address.href)}catch{}}}
+boxes.forEach(b=>b.addEventListener('change',show));
+document.querySelectorAll('a[href^="#"]').forEach(a=>a.addEventListener('click',e=>{const t=document.getElementById(a.getAttribute('href').slice(1));if(t){e.preventDefault();t.scrollIntoView({behavior:'smooth'})}}));document.querySelector('#reset').onclick=()=>{boxes.forEach(b=>{b.checked=false});show()};show();
+</script></body></html>

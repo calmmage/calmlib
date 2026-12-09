@@ -8,6 +8,8 @@
 
 Calmlib is a comprehensive Python utility library designed to make development more productive and less stressful. It provides clean, well-organized modules for common development tasks including LLM interactions, audio processing, logging, user interactions, Telegram bot development, and more.
 
+Start with [Calmlib 101](calmlib_101.md) for a working example and a short guide to choosing the right tool. The [walkthrough PR](https://github.com/calmmage/calmlib/pull/15) includes the video and clean-run evidence.
+
 ## ✨ Features
 
 ### 🤖 LLM Integration (`calmlib.llm`)
