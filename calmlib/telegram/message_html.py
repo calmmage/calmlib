@@ -1,5 +1,4 @@
 """Telegram HTML for live messages and captions, including detached cache records."""
-import re
 from datetime import UTC
 from html import escape
 from itertools import pairwise
@@ -141,98 +140,26 @@ def set_message_text(message, value, *, exclude_html=False):
     message._text = None
 
 
-_COMMAND = re.compile(r"^/[A-Za-z0-9_]+(?:@[A-Za-z0-9_]+)?(?:\s|$)")
-
-
-def _is_command(text: str) -> bool:
-    return bool(_COMMAND.match(text.strip()))
-
-
-def _keep_raw(text, exclude_html: bool) -> bool:
-    return exclude_html or not isinstance(text, str) or not text.strip() or _is_command(text)
-
-
 class HTMLMessageClient:
-    """Telethon mixin shared by all personal-account client factories."""
+    """Telethon mixin for personal accounts: text goes out exactly as given, read as Telegram HTML.
+
+    Lev's card is for bots. A person's own words are never restyled.
+    """
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         import sys
+        self.parse_mode = sys.modules[__name__]
 
-        from .lev_cards import tg_kit
+    async def send_message(self, *args, exclude_html=False, **kwargs):
+        return await super().send_message(*args, **_raw(kwargs, exclude_html))
 
-        self._cards = tg_kit is not None
-        if self._cards:
-            self.parse_mode = sys.modules[__name__]
-
-    async def send_message(self, entity, message="", *args, exclude_html=False, **kwargs):
-        if not self._cards or _keep_raw(message, exclude_html) or args:
-            if exclude_html:
-                kwargs["parse_mode"] = None
-            return await super().send_message(entity, message, *args, **kwargs)
-        return await self._deliver_user(entity, message, message_id=None, kwargs=kwargs)
-
-    async def edit_message(self, entity, message=None, text=None, *args, exclude_html=False, **kwargs):
-        if not self._cards or _keep_raw(text, exclude_html) or args:
-            if exclude_html:
-                kwargs["parse_mode"] = None
-            return await super().edit_message(entity, message, *args, text=text, **kwargs)
-        message_id = message if isinstance(message, int) else getattr(message, "id", None)
-        return await self._deliver_user(entity, text, message_id=message_id, kwargs=kwargs)
+    async def edit_message(self, *args, exclude_html=False, **kwargs):
+        return await super().edit_message(*args, **_raw(kwargs, exclude_html))
 
     async def send_file(self, *args, exclude_html=False, **kwargs):
-        caption = kwargs.get("caption")
-        if self._cards and not _keep_raw(caption, exclude_html):
-            kwargs["caption"] = _caption_html(caption)
-            kwargs["parse_mode"] = self.parse_mode
-        elif exclude_html:
-            kwargs["parse_mode"] = None
-        return await super().send_file(*args, **kwargs)
-
-    async def _deliver_user(self, entity, text: str, *, message_id: int | None, kwargs: dict):
-        import asyncio
-
-        import tg_kit
-
-        from .lev_cards import message_card
-
-        card = message_card(text, literal=False)
-        loop = asyncio.get_running_loop()
-        held: dict = {}
-        send_kwargs = {key: value for key, value in kwargs.items() if key != "parse_mode"}
-
-        def api(method: str, payload: dict) -> dict:
-            if method == "sendRichMessage" or payload.get("rich_message"):
-                return {"ok": False, "description": "user account"}
-            body = payload.get("text") or ""
-            if method == "editMessageText":
-                coro = super(HTMLMessageClient, self).edit_message(
-                    entity, message_id, text=body, parse_mode=self.parse_mode, **send_kwargs
-                )
-            elif method == "sendMessage":
-                coro = super(HTMLMessageClient, self).send_message(
-                    entity, body, parse_mode=self.parse_mode, **send_kwargs
-                )
-            else:
-                return {"ok": False, "description": method}
-            try:
-                msg = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=60)
-            except Exception as exc:
-                return {"ok": False, "description": str(exc)}
-            held.setdefault("msg", msg)
-            return {"ok": True, "result": {"message_id": getattr(msg, "id", message_id)}}
-
-        chat_id = entity if isinstance(entity, int) else getattr(entity, "id", None)
-        result = await asyncio.to_thread(tg_kit.deliver, api, chat_id, card, message_id=message_id)
-        if not result.get("ok"):
-            raise RuntimeError(str(result.get("description") or "delivery failed"))
-        return held.get("msg")
+        return await super().send_file(*args, **_raw(kwargs, exclude_html))
 
 
-def _caption_html(text: str) -> str:
-    """File captions stay on the file. `deliver` has no sendDocument, so this is the standard-HTML card."""
-    import tg_kit
-
-    from .lev_cards import message_card
-
-    return tg_kit.rich_to_standard_html(tg_kit.icons_off(tg_kit.prepare(message_card(text))))
+def _raw(kwargs: dict, exclude_html: bool) -> dict:
+    return {**kwargs, "parse_mode": None} if exclude_html else kwargs

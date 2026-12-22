@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from calmlib.telegram import lev_cards, message_html, service_bot
+from calmlib.telegram import lev_cards, service_bot
 from calmlib.utils.user_interactions import engines
 
 
@@ -23,13 +23,6 @@ class Recorder:
         self.sent.append((args, kwargs))
         return "message"
 
-    async def send_file(self, *args, **kwargs):
-        self.sent.append((args, kwargs))
-
-
-class Client(message_html.HTMLMessageClient, Recorder):
-    pass
-
 
 def test_import_survives_without_the_kit(monkeypatch):
     import importlib
@@ -40,14 +33,6 @@ def test_import_survives_without_the_kit(monkeypatch):
     finally:
         monkeypatch.undo()
         importlib.reload(lev_cards)
-
-
-def test_user_client_sends_text_and_captions_unchanged():
-    client = Client()
-    asyncio.run(client.send_message(1, "**hi** there"))
-    asyncio.run(client.send_file(1, "a.png", caption="**cap**"))
-    assert client.sent == [((1, "**hi** there"), {}), ((1, "a.png"), {"caption": "**cap**"})]
-    assert not hasattr(client, "parse_mode")
 
 
 def test_service_bot_sends_plain(monkeypatch):
