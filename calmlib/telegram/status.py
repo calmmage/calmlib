@@ -69,8 +69,10 @@ def _mtime(path: Path) -> dt.datetime:
 
 def _session(account: str) -> Source:
     path = SESSIONS_DIR / f"{account}.session"
+    if account == "primary" and not path.exists():
+        path = SESSIONS_DIR / "primary-mini.session"
     if not path.exists():
-        return Source(note="no session")
+        return Source(note="no local session file")
     mode = stat.S_IMODE(path.stat().st_mode)
     return Source(ok=True, newest=_mtime(path), note="readable by others" if mode & 0o077 else "")
 
@@ -127,7 +129,7 @@ def _archive(config: TelegramConfig, account: str) -> Source:
 
     def look():
         if not root.exists():
-            return Source(note="not mounted")
+            return Source(note="local archive path unavailable")
         folder = root / account
         if not folder.is_dir():
             return Source(note="no account folder")
@@ -184,7 +186,8 @@ def collect(now: dt.datetime | None = None) -> Status:
     for account, uid in zip(names, ids):
         session = _session(account)
         if session.note:
-            warnings.append(f"{account}: session file {session.note} (chmod 600)")
+            advice = " (chmod 600)" if session.ok else ""
+            warnings.append(f"{account}: session file {session.note}{advice}")
         if uid is None:
             empty = Source(note="no user id in config")
             accounts.append(AccountStatus(account, None, session, empty, empty, empty, _archive(config, account)))

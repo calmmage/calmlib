@@ -32,7 +32,8 @@ FOLDER_ENTITY_CLASSES = {
 
 
 class TelegramMessage:
-    def __init__(self, entity: Message):
+    def __init__(self, entity: Message, *, exclude_html=False):
+        self.exclude_html = exclude_html
         self.entity = entity
 
     def to_json(self):
@@ -42,21 +43,15 @@ class TelegramMessage:
     def from_json(cls, json_str: str):
         pass
 
-    # todo 1: pass forward essential fields from entity
-    # todo 2: "Download file / media / whatever from the message" - using pyrogram I guess
-    # todo 3: text, html text
-
     @property
     def text(self):
-        return self.entity.message
+        from .message_html import get_message_text
+        return get_message_text(self.entity, exclude_html=self.exclude_html)
 
-    # @property
-    # def html_text(self):
-    #     if hasattr(self.entity, "html_text"):
-    #         return self.entity.html_text
-    #     if hasattr(self.entity, "caption_html"):
-    #         return self.entity.caption_html
-    #     return None
+    @text.setter
+    def text(self, value):
+        from .message_html import set_message_text
+        set_message_text(self.entity, value, exclude_html=self.exclude_html)
 
     @property
     def date(self):
@@ -225,17 +220,17 @@ class TelegramChat:
         return f"TelegramChat(name={self.name}, type={self.type}, id={self.id})"
 
     async def get_messages(
-        self, telethon_account="primary", **kwargs
+        self, telethon_account="primary", *, exclude_html=False, **kwargs
     ) -> list[TelegramMessage]:
         from calmlib.telegram.utils import get_telegram_cache
 
         cache = get_telegram_cache(telethon_account=telethon_account, **kwargs)
-        messages = await cache.get_messages(self.id)
+        messages = await cache.get_messages(self.id, exclude_html=exclude_html)
 
         # If migrated, also get old messages
         if self._migrated_from_chat_id:
             try:
-                old_messages = await cache.get_messages(self._migrated_from_chat_id)
+                old_messages = await cache.get_messages(self._migrated_from_chat_id, exclude_html=exclude_html)
                 messages.extend(old_messages)
             except Exception as e:
                 logger.warning(

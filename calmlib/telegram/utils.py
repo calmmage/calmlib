@@ -38,9 +38,12 @@ if TYPE_CHECKING:
 async def get_chat_id(
     username: str, telethon_client: Optional["TelegramClient"] = None
 ) -> int:
-    # These types are used by isinstance below, so TYPE_CHECKING imports are insufficient.
     from telethon.types import (
-        InputPeerChannel, InputPeerChat, InputPeerEmpty, InputPeerSelf, InputPeerUser,
+        InputPeerChannel,
+        InputPeerChat,
+        InputPeerEmpty,
+        InputPeerSelf,
+        InputPeerUser,
     )
 
     async def _resolve(client: "TelegramClient") -> int:
@@ -52,12 +55,10 @@ async def get_chat_id(
         elif isinstance(user, InputPeerChat):
             return user.chat_id
         elif isinstance(user, InputPeerSelf):
-            try:
-                return user.user_id
-            except AttributeError:
-                raise ValueError(
-                    f"InputPeerSelf for {username} does not have a user_id"
-                )
+            me = await client.get_me()
+            if me is None:
+                raise ValueError(f"InputPeerSelf for {username}: client not logged in")
+            return me.id
         elif isinstance(user, InputPeerEmpty):
             raise ValueError(f"InputPeerEmpty for {username}")
         else:

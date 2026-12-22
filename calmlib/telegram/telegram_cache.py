@@ -1416,6 +1416,8 @@ class TelegramCache(metaclass=Singleton):
         ignore_cache: bool = False,
         min_date: datetime.datetime | None = None,
         max_date: datetime.datetime | None = None,
+        *,
+        exclude_html: bool = False,
         **kwargs,
     ) -> list[TelegramMessage]:
         """Get messages as rich TelegramMessage objects."""
@@ -1426,7 +1428,7 @@ class TelegramCache(metaclass=Singleton):
             max_date=max_date,
             **kwargs,
         )
-        return [TelegramMessage(message) for message in raw_messages]
+        return [TelegramMessage(message, exclude_html=exclude_html) for message in raw_messages]
 
     async def download_media(
         self, message: TelegramMessage, dest_dir: str, chat_id: int | None = None

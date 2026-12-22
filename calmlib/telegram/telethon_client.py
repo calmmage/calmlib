@@ -7,8 +7,10 @@ in a stable location and authentication is handled interactively when needed.
 """
 
 import asyncio
+import json
 import math
 import os
+import sys
 import time
 from pathlib import Path
 
@@ -29,9 +31,14 @@ except Exception:  # pragma: no cover - non-POSIX fallback
 SESSIONS_DIR = Path.home() / ".calmmage" / "telethon_sessions"
 SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
 
-DATABASE_LOCK_RETRY_ATTEMPTS = 10
+DATABASE_LOCK_RETRY_ATTEMPTS = 3
 DATABASE_LOCK_BACKOFF_BASE_SEC = 1.5
 DATABASE_LOCK_BACKOFF_MAX_SEC = 150.0
+DEFAULT_LOCK_TIMEOUT_SEC = 30.0
+
+
+class SessionBusyError(TimeoutError):
+    """Another process owns this session; callers may retry without logging in."""
 
 
 class AuthenticationRequiredError(RuntimeError):
@@ -69,8 +76,21 @@ class _SessionFileLock:
                         break
                     except BlockingIOError:
                         if time.monotonic() - start >= self.timeout:
-                            raise TimeoutError(f"Timed out waiting for session lock {self.path}")
+                            try:
+                                owner = json.loads(self.path.read_text())
+                                detail = f"PID {owner['pid']} ({owner['program']})"
+                            except (OSError, ValueError, KeyError):
+                                detail = "another process"
+                            raise SessionBusyError(
+                                f"Telegram session {self.path.stem} is busy: {detail}; "
+                                f"waited {self.timeout:g}s. Retry after that job releases it."
+                            ) from None
                         await asyncio.sleep(min(self.poll, max(0, self.timeout - (time.monotonic() - start))))
+            fh.seek(0)
+            fh.truncate()
+            json.dump({"pid": os.getpid(), "program": Path(sys.argv[0]).name,
+                       "acquired_at": time.time()}, fh)
+            fh.flush()
             self._fh = fh
         except BaseException:
             fh.close()
@@ -86,7 +106,10 @@ class _SessionFileLock:
                 self._fh = None
 
 
-class _SessionTelegramClient(TelegramClient):
+from .message_html import HTMLMessageClient
+
+
+class _SessionTelegramClient(HTMLMessageClient, TelegramClient):
     def __init__(self, *args, session_lock: _SessionFileLock, **kwargs):
         self._session_file_lock = session_lock
         # Authentication also owns cleanup of a newly created failed session.
@@ -118,7 +141,7 @@ def _is_database_locked_error(exc: Exception) -> bool:
 
 
 def _should_remove_session_file_after_auth_failure(
-    exc: Exception, session_file_existed_before_auth: bool
+    exc: BaseException, session_file_existed_before_auth: bool
 ) -> bool:
     """Return whether a failed auth attempt should remove the session file."""
     if session_file_existed_before_auth:
@@ -129,7 +152,7 @@ def _should_remove_session_file_after_auth_failure(
         "database is locked" in msg
         or "is in use" in msg
         or "base is in use" in msg
-        or isinstance(exc, TimeoutError)
+        or isinstance(exc, (TimeoutError, asyncio.CancelledError, ConnectionError))
     )
     return not lock_like
 
@@ -194,7 +217,7 @@ async def authenticate_telethon_client(
     session_name: str,
     session_dir: Path | None = None,
     password_env_key: str | None = None,
-    lock_timeout_sec: float = 1500.0,
+    lock_timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC,
     lock_poll_sec: float = 0.5,
     *,
     allow_auth: bool = True,
@@ -221,6 +244,9 @@ async def authenticate_telethon_client(
     """
     _validate_session_policy(allow_auth, lock_timeout_sec)
     retry_attempts = DATABASE_LOCK_RETRY_ATTEMPTS
+    lock_timeout_sec = float(os.environ.get(
+        "CALMMAGE_TELEGRAM_LOCK_TIMEOUT_SEC", str(lock_timeout_sec)
+    ))
 
     for attempt in range(retry_attempts):
         try:
@@ -263,7 +289,7 @@ async def _authenticate_telethon_client_once(
     session_name: str,
     session_dir: Path | None = None,
     password_env_key: str | None = None,
-    lock_timeout_sec: float = 1500.0,
+    lock_timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC,
     lock_poll_sec: float = 0.5,
     *,
     allow_auth: bool = True,
@@ -287,14 +313,19 @@ async def _authenticate_telethon_client_once(
     try:
         if not allow_auth and not session_file_existed_before_auth:
             raise AuthenticationRequiredError(f"Existing authorized session required: {session_name}")
-        client = _SessionTelegramClient(str(session_path), api_id, api_hash, session_lock=session_lock)
+        client = _SessionTelegramClient(
+            str(session_path), api_id, api_hash, session_lock=session_lock,
+            connection_retries=int(os.environ.get("CALMMAGE_TELEGRAM_CONNECTION_RETRIES", "2")),
+            retry_delay=1,
+        )
     except BaseException:
         session_lock.release()
         raise
 
     try:
         logger.debug(f"Calling client.connect() for session '{session_name}'")
-        await client.connect()
+        async with asyncio.timeout(float(os.environ.get("CALMMAGE_TELEGRAM_CONNECT_TIMEOUT_SEC", "20"))):
+            await client.connect()
         logger.debug(f"Client connected successfully for session '{session_name}'")
 
         # Check if already authorized
@@ -305,6 +336,12 @@ async def _authenticate_telethon_client_once(
             )
             client._release_session_lock_on_disconnect = True
             return client
+
+        if os.environ.get("CALMMAGE_TELEGRAM_NONINTERACTIVE") == "1":
+            raise RuntimeError(
+                f"Telegram session {session_name} needs an interactive login; "
+                "background/check commands will not request a code."
+            )
 
         logger.debug(
             f"User not authorized for session '{session_name}', starting auth flow"
@@ -420,7 +457,7 @@ async def _authenticate_telethon_client_once(
             session_lock.release()
 
 
-async def get_telethon_client_primary(*, allow_auth: bool = True, lock_timeout_sec: float = 1500.0) -> TelegramClient:
+async def get_telethon_client_primary(*, allow_auth: bool = True, lock_timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC) -> TelegramClient:
     """
     Get authenticated Telethon client for primary account.
 
@@ -477,7 +514,7 @@ async def get_telethon_client_primary(*, allow_auth: bool = True, lock_timeout_s
     return client
 
 
-async def get_telethon_client_secondary(*, allow_auth: bool = True, lock_timeout_sec: float = 1500.0) -> TelegramClient:
+async def get_telethon_client_secondary(*, allow_auth: bool = True, lock_timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC) -> TelegramClient:
     """
     Get authenticated Telethon client for secondary account.
 
@@ -529,7 +566,7 @@ async def get_telethon_client_secondary(*, allow_auth: bool = True, lock_timeout
     )
 
 
-async def get_telethon_client_service(*, allow_auth: bool = True, lock_timeout_sec: float = 1500.0) -> TelegramClient:
+async def get_telethon_client_service(*, allow_auth: bool = True, lock_timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC) -> TelegramClient:
     """
     Get authenticated Telethon client for service account.
 
@@ -719,14 +756,14 @@ async def main():
         console.print(f"[red]✗ Failed to get secondary client:[/red] {e}")
 
 
-DEFAULT_IDLE_DISCONNECT_SEC = 300
+DEFAULT_IDLE_DISCONNECT_SEC = 5
 
 
 class TelethonClientLeaseManager:
     """Tracks Telethon client leases and disconnects after idle timeout."""
 
     def __init__(self, account: str, idle_timeout: float = DEFAULT_IDLE_DISCONNECT_SEC,
-                 *, allow_auth: bool = True, lock_timeout_sec: float = 1500.0):
+                 *, allow_auth: bool = True, lock_timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC):
         _validate_session_policy(allow_auth, lock_timeout_sec)
         self.allow_auth = allow_auth
         self.lock_timeout_sec = lock_timeout_sec
@@ -739,7 +776,7 @@ class TelethonClientLeaseManager:
 
     async def acquire(self) -> TelegramClient:
         async with self._lock:
-            if self.allow_auth and self.lock_timeout_sec == 1500.0:
+            if self.allow_auth and self.lock_timeout_sec == DEFAULT_LOCK_TIMEOUT_SEC:
                 client = await get_telethon_client(self.account)
             else:
                 client = self._client
@@ -815,10 +852,10 @@ _lease_managers: dict[object, TelethonClientLeaseManager] = {}
 
 def _get_lease_manager(
     account: str, idle_timeout: float | None = None,
-    *, allow_auth: bool = True, lock_timeout_sec: float = 1500.0
+    *, allow_auth: bool = True, lock_timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC
 ) -> TelethonClientLeaseManager:
     _validate_session_policy(allow_auth, lock_timeout_sec)
-    key = account if allow_auth and lock_timeout_sec == 1500.0 else (account.lower(), allow_auth, lock_timeout_sec)
+    key = account if allow_auth and lock_timeout_sec == DEFAULT_LOCK_TIMEOUT_SEC else (account.lower(), allow_auth, lock_timeout_sec)
     manager = _lease_managers.get(key)
     if manager is not None and not allow_auth:
         if idle_timeout is not None and manager.idle_timeout != idle_timeout:
@@ -828,7 +865,10 @@ def _get_lease_manager(
         return manager
     if manager is None or (
         idle_timeout is not None and manager.idle_timeout != idle_timeout
+        and manager._active_leases == 0
     ):
+        if manager is not None:
+            manager._cancel_idle_task()
         timeout = (
             idle_timeout if idle_timeout is not None else DEFAULT_IDLE_DISCONNECT_SEC
         )
@@ -849,7 +889,7 @@ class TelethonClientContext:
     """
 
     def __init__(self, account: str = "primary", idle_timeout: float | None = None,
-                 *, allow_auth: bool = True, lock_timeout_sec: float = 1500.0):
+                 *, allow_auth: bool = True, lock_timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC):
         self.account = account
         self._manager = _get_lease_manager(account, idle_timeout, allow_auth=allow_auth,
                                            lock_timeout_sec=lock_timeout_sec)
@@ -873,7 +913,7 @@ class TelethonClientContext:
 
 def get_telethon_client_context(
     account: str = "primary", idle_timeout: float | None = None,
-    *, allow_auth: bool = True, lock_timeout_sec: float = 1500.0
+    *, allow_auth: bool = True, lock_timeout_sec: float = DEFAULT_LOCK_TIMEOUT_SEC
 ) -> TelethonClientContext:
     """
     Get a context manager for a telethon client.

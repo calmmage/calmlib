@@ -54,13 +54,13 @@ class BotTester:
             self._cm = None
             self.client = None
 
-    async def send_and_wait(self, text: str, timeout: Optional[float] = None) -> Message:
+    async def send_and_wait(self, text: str, timeout: Optional[float] = None, *, exclude_html=False) -> Message:
         """Send a message to the bot and wait for a reply."""
         assert self.client is not None, "Not connected — use 'async with BotTester(...)'"
         timeout = timeout or self.timeout
         sent_at = datetime.now(timezone.utc).replace(microsecond=0)
 
-        await self.client.send_message(self.bot_username, text)
+        await self.client.send_message(self.bot_username, text, exclude_html=exclude_html)
         logger.debug(f"Sent: {text}")
 
         # Poll for response

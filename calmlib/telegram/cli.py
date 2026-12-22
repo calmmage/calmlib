@@ -87,7 +87,25 @@ def main(argv: list[str] | None = None) -> int:
     p_media.add_argument("-a", "--account", default="primary")
     p_bots = sub.add_parser("bots", help="the bot registry")
     p_bots.add_argument("--status", choices=["free", "busy", "keep", "deleted", "foreign"])
+    p_messages = sub.add_parser("messages", help="read cached Telegram text and captions as HTML")
+    p_messages.add_argument("chat")
+    p_messages.add_argument("-a", "--account", default="primary")
+    p_messages.add_argument("-n", "--limit", type=int, default=20)
+    p_messages.add_argument("--exclude-html", action="store_true", help="return plain text")
     args = parser.parse_args(argv)
+
+    if args.command == "messages":
+        import asyncio
+        from calmlib.telegram import get_telegram_cache
+        if args.limit < 1:
+            parser.error("limit must be positive")
+        async def fetch():
+            cache = get_telegram_cache(telethon_account=args.account)
+            peer = int(args.chat) if args.chat.lstrip("-").isdigit() else args.chat
+            rows = await cache.get_messages(peer, limit=args.limit, exclude_html=args.exclude_html)
+            return [{"id": m.entity.id, "text": m.text} for m in rows]
+        print(json.dumps(asyncio.run(fetch()), ensure_ascii=False))
+        return 0
 
     if args.command == "folders":
         from calmlib.telegram.folders import cached_folders

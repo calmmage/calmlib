@@ -52,11 +52,11 @@ def test_missing_session_fails_before_client(tmp_path, monkeypatch):
 def test_timeout_preserves_owner_and_session(tmp_path, monkeypatch):
     async def run():
         path = tmp_path / 'test.session.lock'
-        path.write_text('owner breadcrumb')
         session = tmp_path / 'test.session'
         session.write_bytes(b'owner database')
         owner = tc._SessionFileLock(path, 1, .01)
         await owner.acquire()
+        breadcrumb = path.read_text()
         factory = Mock(side_effect=AssertionError('must not touch SQLite'))
         monkeypatch.setattr(tc, '_SessionTelegramClient', factory)
         try:
@@ -65,7 +65,7 @@ def test_timeout_preserves_owner_and_session(tmp_path, monkeypatch):
                     session_dir=tmp_path, allow_auth=False, lock_timeout_sec=.02), .2)
             factory.assert_not_called()
             assert session.read_bytes() == b'owner database'
-            assert path.read_text() == 'owner breadcrumb'
+            assert path.read_text() == breadcrumb
             assert owner._fh is not None
             contender = tc._SessionFileLock(path, 0, .01)
             with pytest.raises(TimeoutError):

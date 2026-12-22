@@ -69,3 +69,10 @@ def test_age_labels():
     assert st.age(now - dt.timedelta(minutes=5), now) == "5 min"
     assert st.age(now - dt.timedelta(hours=23), now) == "23 h"
     assert st.age(now - dt.timedelta(days=4), now) == "4 d"
+
+
+def test_mini_primary_session_filename(tmp_path, monkeypatch):
+    monkeypatch.setattr(st, "SESSIONS_DIR", tmp_path)
+    (tmp_path / "primary-mini.session").touch(mode=0o600)
+    assert st._session("primary").ok
+    assert not st._session("secondary").ok

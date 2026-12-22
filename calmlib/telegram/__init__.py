@@ -134,3 +134,5 @@ __all__ = [
     "get_telethon_client_secondary",
     "get_telethon_client_service",
 ]
+
+from .message_html import get_message_text, set_message_text

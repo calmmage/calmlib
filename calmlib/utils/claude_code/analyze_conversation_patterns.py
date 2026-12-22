@@ -3,6 +3,13 @@
 from collections import Counter
 
 from rich.console import Console
+from rich.progress import (
+    BarColumn,
+    MofNCompleteColumn,
+    Progress,
+    TextColumn,
+    TimeElapsedColumn,
+)
 from rich.table import Table
 
 from calmlib.utils.claude_code.history import (
@@ -21,6 +28,7 @@ def analyze_conversation_patterns(max_conversations: int = 100):
         max_conversations: Maximum number of conversations to analyze
     """
     console = Console()
+    progress_console = Console(stderr=True)  # progress never touches stdout
 
     # Collect statistics
     total_conversations = 0
@@ -34,61 +42,73 @@ def analyze_conversation_patterns(max_conversations: int = 100):
 
     projects = list_projects(include_stats=False)
 
-    for project in projects:
-        conversations = list_conversations(project["name"])
-
-        for conv in conversations[:max_conversations]:
-            total_conversations += 1
-
-            # Get all messages for this conversation
-            messages = get_all_messages(project["name"], conv["id"])
-
-            # Find first and last user messages
-            user_messages = [
-                msg.get("message", {}).get("content", "")
-                for msg in messages
-                if msg.get("message", {}).get("role") == "user"
-                and isinstance(msg.get("message", {}).get("content", ""), str)
-            ]
-
-            if not user_messages:
-                continue
-
-            first_msg = user_messages[0]
-            last_msg = user_messages[-1]
-
-            first_messages.append(
-                (first_msg[:200], conv["id"][:8], project["display_name"])
+    with Progress(
+        TextColumn("{task.description}", markup=False),
+        BarColumn(),
+        MofNCompleteColumn(),
+        TimeElapsedColumn(),
+        console=progress_console,
+        transient=True,
+    ) as progress:
+        task = progress.add_task("projects", total=len(projects))
+        for index, project in enumerate(projects):
+            progress.update(
+                task, completed=index, description=project["display_name"][:30]
             )
-            last_messages.append(
-                (last_msg[:200], conv["id"][:8], project["display_name"])
-            )
+            conversations = list_conversations(project["name"])
 
-            # Check if first message would be filtered
-            if _is_system_message(first_msg):
-                filtered_as_system.append(
-                    (first_msg[:200], conv["id"][:8], project["display_name"])
-                )
+            for conv in conversations[:max_conversations]:
+                total_conversations += 1
 
-                # Track which pattern matched
-                content_lower = first_msg.lower().strip()
-                patterns = [
-                    "caveat:",
-                    "<system",
-                    "<command",
-                    "the messages below were generated",
-                    "context for this conversation",
-                    "you are claude",
-                    "you are an ai assistant",
+                # Get all messages for this conversation
+                messages = get_all_messages(project["name"], conv["id"])
+
+                # Find first and last user messages
+                user_messages = [
+                    msg.get("message", {}).get("content", "")
+                    for msg in messages
+                    if msg.get("message", {}).get("role") == "user"
+                    and isinstance(msg.get("message", {}).get("content", ""), str)
                 ]
-                for pattern in patterns:
-                    if pattern in content_lower:
-                        system_message_matches[pattern] += 1
 
-            elif not _is_meaningful_message(first_msg):
-                filtered_as_filler.append(
+                if not user_messages:
+                    continue
+
+                first_msg = user_messages[0]
+                last_msg = user_messages[-1]
+
+                first_messages.append(
                     (first_msg[:200], conv["id"][:8], project["display_name"])
                 )
+                last_messages.append(
+                    (last_msg[:200], conv["id"][:8], project["display_name"])
+                )
+
+                # Check if first message would be filtered
+                if _is_system_message(first_msg):
+                    filtered_as_system.append(
+                        (first_msg[:200], conv["id"][:8], project["display_name"])
+                    )
+
+                    # Track which pattern matched
+                    content_lower = first_msg.lower().strip()
+                    patterns = [
+                        "caveat:",
+                        "<system",
+                        "<command",
+                        "the messages below were generated",
+                        "context for this conversation",
+                        "you are claude",
+                        "you are an ai assistant",
+                    ]
+                    for pattern in patterns:
+                        if pattern in content_lower:
+                            system_message_matches[pattern] += 1
+
+                elif not _is_meaningful_message(first_msg):
+                    filtered_as_filler.append(
+                        (first_msg[:200], conv["id"][:8], project["display_name"])
+                    )
 
     # Print statistics
     console.print(f"[bold]Total conversations analyzed:[/bold] {total_conversations}\n")

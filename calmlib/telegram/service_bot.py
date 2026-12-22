@@ -6,7 +6,7 @@ for automated messaging and user interactions. Tokens are automatically
 discovered from environment variables set up by the env setup tool.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from aiogram import Bot
 from dotenv import load_dotenv
@@ -89,35 +89,30 @@ def get_bot(environment: str = "prod", **kwargs: Any) -> Bot:
         raise ValueError(f"Unknown environment: {environment}. Use 'prod' or 'dev'")
 
 
-# todo: grab/reuse botspot.send_safe and other utils
-async def send_message(chat_id: int, text: str, bot: Bot, **kwargs: Any) -> Any:
-    """
-    Send a message using service bot.
-
-    Args:
-        chat_id: Telegram chat ID to send message to
-        text: Message text to send
-        bot: Bot instance to use (get_prod_bot() or get_dev_bot())
-        **kwargs: Additional parameters passed to bot.send_message()
-
-    Returns:
-        Message: Sent message object
-    """
+async def _send_plain(chat_id: int, text: str, bot: Bot, **kwargs: Any) -> Any:
     try:
         from botspot import send_safe
         from botspot.core.bot_manager import BotManager
 
-        bm = BotManager()
-        return await send_safe(chat_id, text, bm.deps, **kwargs)
+        return await send_safe(chat_id, text, BotManager().deps, **kwargs)
     except ImportError:
-        pass
-
-    return await bot.send_message(chat_id, text, **kwargs)
+        return await bot.send_message(chat_id, text, **kwargs)
 
 
-async def get_updates(
-    bot: Bot, offset: Optional[int] = None, limit: int = 100
-) -> List[Any]:
+async def send_message(chat_id: int, text: str, bot: Bot, *, exclude_html: bool = False, **kwargs: Any) -> Any:
+    """Send one Lev card through tg_kit. Buttons on the card are remembered for a later click."""
+    from .lev_cards import send_bot_card, sent_view, tg_kit
+
+    if tg_kit is None:
+        return await _send_plain(chat_id, text, bot, **kwargs)
+    markup = kwargs.pop("reply_markup", None)
+    result, _message_id, card = await send_bot_card(
+        bot.token, chat_id, text, markup=markup, literal=exclude_html, **kwargs
+    )
+    return sent_view(result, chat_id, card)
+
+
+async def get_updates(bot: Bot, offset: int | None = None, limit: int = 100) -> list[Any]:
     """
     Get updates from telegram bot (simple polling).
 
@@ -132,7 +127,7 @@ async def get_updates(
     return await bot.get_updates(offset=offset, limit=limit)
 
 
-def check_bot_tokens() -> Dict[str, bool]:
+def check_bot_tokens() -> dict[str, bool]:
     """
     Check which bot tokens are configured in environment.
 

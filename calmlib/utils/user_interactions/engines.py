@@ -6,9 +6,15 @@ from abc import ABC, abstractmethod
 from typing import Any
 
 import httpx
+from calmlib.utils.env_discovery import find_calmmage_env_key
 from loguru import logger
 
-from calmlib.utils.env_discovery import find_calmmage_env_key
+
+def _interactions_token() -> str | None:
+    try:
+        return find_calmmage_env_key("CALMMAGE_INTERACTIONS_BOT_TOKEN")
+    except ValueError:
+        return None
 
 
 class UserInteractionEngine(ABC):
@@ -69,7 +75,7 @@ class PythonInputEngine(UserInteractionEngine):
                 return await asyncio.wait_for(_input(), timeout=timeout)
             else:
                 return await _input()
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(
                 f"\nTimeout after {timeout}s - WARNING: stdin may be polluted, press Enter to clear before next input"
             )
@@ -117,7 +123,7 @@ class PythonInputEngine(UserInteractionEngine):
                 return await asyncio.wait_for(_input(), timeout=timeout)
             else:
                 return await _input()
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(
                 f"\nTimeout after {timeout}s - WARNING: stdin may be polluted, press Enter to clear before next input"
             )
@@ -147,7 +153,7 @@ class PythonInputEngine(UserInteractionEngine):
                 return await asyncio.wait_for(_input(), timeout=timeout)
             else:
                 return await _input()
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(
                 f"\nTimeout after {timeout}s - WARNING: stdin may be polluted, press Enter to clear before next input"
             )
@@ -192,7 +198,7 @@ class TyperEngine(UserInteractionEngine):
                 return await asyncio.wait_for(_input(), timeout=timeout)
             else:
                 return await _input()
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(
                 f"\nTimeout after {timeout}s - WARNING: stdin may be polluted, press Enter to clear before next input"
             )
@@ -206,10 +212,7 @@ class TyperEngine(UserInteractionEngine):
     ) -> str | None:
         import asyncio
 
-        if isinstance(choices, list):
-            choices_list = choices
-        else:
-            choices_list = list(choices.values())
+        choices_list = choices if isinstance(choices, list) else list(choices.values())
 
         async def _input():
             try:
@@ -227,7 +230,7 @@ class TyperEngine(UserInteractionEngine):
                 return await asyncio.wait_for(_input(), timeout=timeout)
             else:
                 return await _input()
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(
                 f"\nTimeout after {timeout}s - WARNING: stdin may be polluted, press Enter to clear before next input"
             )
@@ -252,7 +255,7 @@ class TyperEngine(UserInteractionEngine):
                 return await asyncio.wait_for(_input(), timeout=timeout)
             else:
                 return await _input()
-        except asyncio.TimeoutError:
+        except TimeoutError:
             print(
                 f"\nTimeout after {timeout}s - WARNING: stdin may be polluted, press Enter to clear before next input"
             )
@@ -269,29 +272,73 @@ class TyperEngine(UserInteractionEngine):
 
 
 class BotspotEngine(UserInteractionEngine):
-    """Botspot Telegram engine integration"""
+    """Botspot Telegram engine. Questions go out as Lev's card; answers still come back through botspot."""
 
     def __init__(self, chat_id: int | None = None, state=None):
         try:
             from botspot.user_interactions import (
-                ask_user_choice as botspot_ask_user_choice,
-                ask_user_confirmation as botspot_ask_user_confirmation,
-                ask_user_raw as botspot_ask_user_raw,
+                ask_user,
+                ask_user_choice,
+                ask_user_confirmation,
+                ask_user_raw,
             )
+        except ImportError as exc:
+            raise ImportError("botspot is required for BotspotEngine") from exc
+        self.botspot_ask_user = ask_user
+        self.botspot_ask_user_choice = ask_user_choice
+        self.botspot_ask_user_confirmation = ask_user_confirmation
+        self.botspot_ask_user_raw = ask_user_raw
+        self.chat_id = chat_id
+        self.state = state
 
-            self.botspot_ask_user = botspot_ask_user
-            self.botspot_ask_user_choice = botspot_ask_user_choice
-            self.botspot_ask_user_confirmation = botspot_ask_user_confirmation
-            self.botspot_ask_user_raw = botspot_ask_user_raw
-            self.chat_id = chat_id
-            self.state = state
-        except ImportError:
-            raise ImportError("botspot is required for BotspotEngine")
+    def _bot(self):
+        from botspot.core.dependency_manager import get_dependency_manager
+
+        return get_dependency_manager().bot
+
+    async def _through_card(self, call):
+        from calmlib.telegram.lev_cards import SentCard, send_bot_card, tg_kit
+
+        if tg_kit is None:
+            return await call(), None
+        bot = self._bot()
+        original = bot.send_message
+        sent: dict[str, SentCard | None] = {"card": None}
+
+        async def patched(chat_id, text="", reply_markup=None, **kwargs):
+            bot.send_message = original
+            _result, message_id, card = await send_bot_card(
+                bot.token, chat_id, text or "", markup=reply_markup, **kwargs
+            )
+            holder = SentCard(message_id, chat_id, card, bot.token, bot)
+            sent["card"] = holder
+            return holder
+
+        bot.send_message = patched
+        try:
+            return await call(), sent["card"]
+        finally:
+            if bot.send_message is patched:
+                bot.send_message = original
+
+    async def _grey(self, sent, data: str | None) -> None:
+        import tg_kit
+
+        if sent is None or sent.timed_out or not data or not sent.message_id:
+            return
+        await tg_kit.amark_done(sent.token, sent.chat_id, sent.message_id, data)
+
+    def _target(self) -> tuple[int, Any]:
+        if self.chat_id is None or self.state is None:
+            raise RuntimeError("BotspotEngine needs chat_id and state")
+        return self.chat_id, self.state
 
     async def ask_user(self, question: str, timeout: float | None = None) -> str | None:
-        from botspot.user_interactions import ask_user
-
-        return await ask_user(self.chat_id, question, self.state, timeout=timeout)
+        chat_id, state = self._target()
+        result, _sent = await self._through_card(
+            lambda: self.botspot_ask_user(chat_id, question, state, timeout=timeout)
+        )
+        return result
 
     async def ask_user_choice(
         self,
@@ -299,32 +346,45 @@ class BotspotEngine(UserInteractionEngine):
         choices: list[str] | dict[str, str],
         timeout: float | None = None,
     ) -> str | None:
-        from botspot.user_interactions import ask_user_choice
-
-        return await ask_user_choice(
-            self.chat_id, question, choices, self.state, timeout=timeout
+        chat_id, state = self._target()
+        result, sent = await self._through_card(
+            lambda: self.botspot_ask_user_choice(chat_id, question, choices, state, timeout=timeout)
         )
+        await self._grey(sent, None if result is None else f"choice_{result}")
+        return result
 
     async def ask_user_confirmation(
         self, question: str, timeout: float | None = None
     ) -> bool | None:
-        from botspot.user_interactions import ask_user_confirmation
-
-        return await ask_user_confirmation(
-            self.chat_id, question, self.state, timeout=timeout
+        chat_id, state = self._target()
+        result, sent = await self._through_card(
+            lambda: self.botspot_ask_user_confirmation(chat_id, question, state, timeout=timeout)
         )
+        clicked = {True: "choice_yes", False: "choice_no"}.get(result)
+        await self._grey(sent, clicked)
+        return result
 
     async def ask_user_raw(
         self, question: str, timeout: float | None = None
     ) -> Any | None:
-        from botspot.user_interactions import ask_user_raw
-
-        return await ask_user_raw(self.chat_id, question, self.state, timeout=timeout)
+        chat_id, state = self._target()
+        result, _sent = await self._through_card(
+            lambda: self.botspot_ask_user_raw(chat_id, question, state, timeout=timeout)
+        )
+        return result
 
     async def notify_user(self, message: str):
-        from botspot.utils import send_safe
+        from calmlib.telegram.lev_cards import send_bot_card, tg_kit
 
-        return await send_safe(self.chat_id, message)
+        if self.chat_id is None:
+            raise RuntimeError("BotspotEngine needs chat_id")
+        if tg_kit is None:
+            from botspot.utils import send_safe
+
+            return await send_safe(self.chat_id, message)
+        bot = self._bot()
+        result, _message_id, _card = await send_bot_card(bot.token, self.chat_id, message)
+        return result
 
 
 class ServiceTelegramHttpEngine(UserInteractionEngine):
@@ -400,5 +460,10 @@ class ServiceTelegramHttpEngine(UserInteractionEngine):
         return await self.ask_user(question, timeout=timeout)
 
     async def notify_user(self, message: str):
-        payload = {"message": message, "chat_id": self.chat_id}
-        await self._post("/notify", payload)
+        from calmlib.telegram.lev_cards import send_bot_card, tg_kit
+
+        token = _interactions_token()
+        if tg_kit is not None and token and self.chat_id is not None:
+            _result, _message_id, _card = await send_bot_card(token, self.chat_id, message)
+            return
+        await self._post("/notify", {"message": message, "chat_id": self.chat_id})

@@ -126,6 +126,98 @@ def test_zero_idle_timeout_closes_before_context_exit(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_busy_session_names_owner_before_constructing_client(tmp_path, monkeypatch):
+    import asyncio
+    import os
+    import pytest
+    from calmlib.telegram import telethon_client as tc
+
+    async def scenario():
+        owner = tc._SessionFileLock(tmp_path / "test.session.lock", 1, .01)
+        await owner.acquire()
+        def forbidden(*args, **kwargs):
+            pytest.fail("busy waiter opened SQLite before acquiring the session")
+        monkeypatch.setattr(tc, "_SessionTelegramClient", forbidden)
+        monkeypatch.setenv("CALMMAGE_TELEGRAM_LOCK_TIMEOUT_SEC", "0")
+        try:
+            with pytest.raises(tc.SessionBusyError, match=f"PID {os.getpid()}"):
+                await tc.authenticate_telethon_client(api_id=123, api_hash="test", phone="test",
+                                                    session_name="test", session_dir=tmp_path)
+        finally:
+            owner.release()
+    asyncio.run(scenario())
+
+
+def test_connect_timeout_closes_client_and_releases_lock(tmp_path, monkeypatch):
+    import asyncio
+    import pytest
+    from calmlib.telegram import telethon_client as tc
+
+    async def scenario():
+        closed = []
+        async def connect(client):
+            await asyncio.sleep(10)
+        async def disconnect(client):
+            closed.append(client)
+            client.session.close()
+        monkeypatch.setattr(tc.TelegramClient, "connect", connect)
+        monkeypatch.setattr(tc.TelegramClient, "_disconnect_coro", disconnect)
+        monkeypatch.setenv("CALMMAGE_TELEGRAM_CONNECT_TIMEOUT_SEC", ".03")
+        with pytest.raises(TimeoutError):
+            await tc.authenticate_telethon_client(api_id=123, api_hash="test", phone="test",
+                                                session_name="test", session_dir=tmp_path)
+        probe = tc._SessionFileLock(tmp_path / "test.session.lock", 0, .01)
+        await probe.acquire()
+        probe.release()
+        assert closed
+        assert (tmp_path / "test.session").exists(), "network timeout deleted the session"
+    asyncio.run(scenario())
+
+
+def test_background_never_requests_login_code(tmp_path, monkeypatch):
+    import asyncio
+    import pytest
+    from calmlib.telegram import telethon_client as tc
+
+    async def scenario():
+        async def connect(client):
+            pass
+        async def authorized(client):
+            return False
+        async def forbidden(*args, **kwargs):
+            pytest.fail("background command requested a login code")
+        async def disconnect(client):
+            client.session.close()
+        monkeypatch.setattr(tc.TelegramClient, "connect", connect)
+        monkeypatch.setattr(tc.TelegramClient, "is_user_authorized", authorized)
+        monkeypatch.setattr(tc.TelegramClient, "send_code_request", forbidden)
+        monkeypatch.setattr(tc.TelegramClient, "_disconnect_coro", disconnect)
+        monkeypatch.setenv("CALMMAGE_TELEGRAM_NONINTERACTIVE", "1")
+        with pytest.raises(RuntimeError, match="interactive login"):
+            await tc.authenticate_telethon_client(api_id=123, api_hash="test", phone="test",
+                                                session_name="test", session_dir=tmp_path)
+    asyncio.run(scenario())
+
+
+def test_nested_context_cannot_replace_active_session_manager(monkeypatch):
+    import asyncio
+    from calmlib.telegram import telethon_client as tc
+
+    async def scenario():
+        monkeypatch.setattr(tc, "_lease_managers", {})
+        manager = tc._get_lease_manager("test", idle_timeout=0)
+        manager._active_leases = 1
+        assert tc._get_lease_manager("test", idle_timeout=300) is manager
+        manager._active_leases = 0
+        manager._schedule_idle_disconnect()
+        old_task = manager._idle_task
+        replacement = tc._get_lease_manager("test", idle_timeout=1)
+        assert replacement is not manager
+        assert manager._idle_task is None
+        await asyncio.gather(old_task, return_exceptions=True)
+    asyncio.run(scenario())
+
+
 def test_auth_failure_preserves_preexisting_session_file() -> None:
     assert not _should_remove_session_file_after_auth_failure(
         ValueError("Verification code is required"),
