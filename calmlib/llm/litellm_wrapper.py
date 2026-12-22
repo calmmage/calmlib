@@ -10,6 +10,8 @@ from loguru import logger
 from pydantic import BaseModel
 from pydantic_settings import BaseSettings
 
+from .claude_request import model_kwargs
+
 if TYPE_CHECKING:
     from litellm.litellm_core_utils.streaming_handler import CustomStreamWrapper
     from litellm.types.utils import ModelResponse
@@ -45,6 +47,8 @@ class LLMProviderSettings(BaseSettings):
 MODEL_NAME_SHORTCUTS = {
     # === Anthropic (Claude) ===
     "claude-sonnet-5": "anthropic/claude-sonnet-5",
+    "claude-opus-5-6": "anthropic/claude-opus-5-6",
+    "claude-opus-5-5": "anthropic/claude-opus-5-5",
     "claude-opus-5": "anthropic/claude-opus-5",
     "claude-fable-5": "anthropic/claude-fable-5",
     "claude-fable-5-1": "anthropic/claude-fable-5-1",
@@ -272,11 +276,6 @@ class LLMProvider:
 
         # Get model parameters with defaults
         model = model or self.settings.default_model
-        temperature = (
-            temperature
-            if temperature is not None
-            else self.settings.default_temperature
-        )
         max_tokens = max_tokens or self.settings.default_max_tokens
         timeout = timeout or self.settings.default_timeout
 
@@ -288,11 +287,16 @@ class LLMProvider:
 
         # Additional parameters
         params = {
-            "temperature": temperature,
             "max_tokens": max_tokens,
             "request_timeout": timeout,
             "num_retries": max_retries,
-            **extra_kwargs,
+            **model_kwargs(
+                full_model_name,
+                temperature=temperature,
+                default_temperature=self.settings.default_temperature,
+                extra_kwargs=extra_kwargs,
+                output_schema=structured_output_schema,
+            ),
         }
 
         # Auto-inject api_base for Jan local models (only reachable when
@@ -302,10 +306,6 @@ class LLMProvider:
 
             params["api_base"] = JAN_API_BASE
             params.setdefault("api_key", "not-needed")
-
-        # Add structured output if needed
-        if structured_output_schema:
-            params["response_format"] = structured_output_schema
 
         logger.debug(f"Querying LLM with model {full_model_name}")
 
@@ -393,11 +393,6 @@ class LLMProvider:
 
         # Get model parameters with defaults
         model = model or self.settings.default_model
-        temperature = (
-            temperature
-            if temperature is not None
-            else self.settings.default_temperature
-        )
         max_tokens = max_tokens or self.settings.default_max_tokens
         timeout = timeout or self.settings.default_timeout
 
@@ -411,12 +406,16 @@ class LLMProvider:
         response = completion(
             model=full_model_name,
             messages=messages,
-            temperature=temperature,
             max_tokens=max_tokens,
             request_timeout=timeout,
             num_retries=max_retries,
             stream=True,
-            **extra_kwargs,
+            **model_kwargs(
+                full_model_name,
+                temperature=temperature,
+                default_temperature=self.settings.default_temperature,
+                extra_kwargs=extra_kwargs,
+            ),
         )
         assert isinstance(response, CustomStreamWrapper), "Expected ModelResponseStream"
 
@@ -454,12 +453,6 @@ class LLMProvider:
 
         # Get model parameters with defaults
         model = model or self.settings.default_model
-
-        temperature = (
-            temperature
-            if temperature is not None
-            else self.settings.default_temperature
-        )
         max_tokens = max_tokens or self.settings.default_max_tokens
         timeout = timeout or self.settings.default_timeout
 
@@ -483,12 +476,16 @@ class LLMProvider:
                 response = completion(
                     model=full_model_name,
                     messages=messages,
-                    temperature=temperature,
                     max_tokens=max_tokens,
                     request_timeout=timeout,
                     num_retries=max_retries,  # Network-level retries
-                    response_format=output_schema,
-                    **extra_kwargs,
+                    **model_kwargs(
+                        full_model_name,
+                        temperature=temperature,
+                        default_temperature=self.settings.default_temperature,
+                        extra_kwargs=extra_kwargs,
+                        output_schema=output_schema,
+                    ),
                 )
 
                 # Track usage (approximate tokens)
@@ -552,11 +549,6 @@ class LLMProvider:
 
         # Get model parameters with defaults
         model = model or self.settings.default_model
-        temperature = (
-            temperature
-            if temperature is not None
-            else self.settings.default_temperature
-        )
         max_tokens = max_tokens or self.settings.default_max_tokens
         timeout = timeout or self.settings.default_timeout
 
@@ -568,16 +560,17 @@ class LLMProvider:
 
         # Additional parameters
         params = {
-            "temperature": temperature,
             "max_tokens": max_tokens,
             "request_timeout": timeout,
             "num_retries": max_retries,
-            **extra_kwargs,
+            **model_kwargs(
+                full_model_name,
+                temperature=temperature,
+                default_temperature=self.settings.default_temperature,
+                extra_kwargs=extra_kwargs,
+                output_schema=structured_output_schema,
+            ),
         }
-
-        # Add structured output if needed
-        if structured_output_schema:
-            params["response_format"] = structured_output_schema
 
         logger.debug(f"Async querying LLM with model {full_model_name}")
 
@@ -649,11 +642,6 @@ class LLMProvider:
 
         # Get model parameters with defaults
         model = model or self.settings.default_model
-        temperature = (
-            temperature
-            if temperature is not None
-            else self.settings.default_temperature
-        )
         max_tokens = max_tokens or self.settings.default_max_tokens
         timeout = timeout or self.settings.default_timeout
 
@@ -667,12 +655,16 @@ class LLMProvider:
         response = await acompletion(
             model=full_model_name,
             messages=messages,
-            temperature=temperature,
             max_tokens=max_tokens,
             request_timeout=timeout,
             num_retries=max_retries,
             stream=True,
-            **extra_kwargs,
+            **model_kwargs(
+                full_model_name,
+                temperature=temperature,
+                default_temperature=self.settings.default_temperature,
+                extra_kwargs=extra_kwargs,
+            ),
         )
         assert isinstance(response, CustomStreamWrapper)
         async for chunk in response:
@@ -709,11 +701,6 @@ class LLMProvider:
 
         # Get model parameters with defaults
         model = model or self.settings.default_model
-        temperature = (
-            temperature
-            if temperature is not None
-            else self.settings.default_temperature
-        )
         max_tokens = max_tokens or self.settings.default_max_tokens
         timeout = timeout or self.settings.default_timeout
 
@@ -737,12 +724,16 @@ class LLMProvider:
                 response = await acompletion(
                     model=full_model_name,
                     messages=messages,
-                    temperature=temperature,
                     max_tokens=max_tokens,
                     request_timeout=timeout,
                     num_retries=max_retries,  # Network-level retries
-                    response_format=output_schema,
-                    **extra_kwargs,
+                    **model_kwargs(
+                        full_model_name,
+                        temperature=temperature,
+                        default_temperature=self.settings.default_temperature,
+                        extra_kwargs=extra_kwargs,
+                        output_schema=output_schema,
+                    ),
                 )
 
                 # Track usage (approximate tokens)

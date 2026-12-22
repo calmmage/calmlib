@@ -121,6 +121,8 @@ MODEL_TO_PROVIDER = {
     "claude-4-opus": "anthropic",
     "claude-4-sonnet": "anthropic",
     "claude-4.1-opus": "anthropic",
+    "claude-opus-5-5": "anthropic",
+    "claude-opus-5-6": "anthropic",
     # OpenAI models
     "gpt-4o-mini": "openai",
     "o4-mini": "openai",
