@@ -1,6 +1,6 @@
 [project]
 name = "calmlib"
-version = "2.0.22"
+version = "2.0.23"
 description = "Calmlib"
 readme = "README.md"
 requires-python = ">=3.11,<4.0"
@@ -16,6 +16,9 @@ dependencies = [
     "keyring>=25.6.0",
     "cryptography>=46.0.3",
     "numpy", # required by calmlib.llm.embedding_utils (imported on `import calmlib`)
+    "httpx", # required by calmlib.utils.user_interactions (imported on `import calmlib`)
+    "pydantic>=2.11.10",
+    "pydantic-settings>=2.11.0",
 ]
 
 [project.scripts]
