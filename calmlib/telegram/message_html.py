@@ -123,10 +123,11 @@ def get_message_text(message, *, exclude_html=False):
         text = fields.get(key) or ""
         if exclude_html:
             return text
+        aiogram_escapes_urls = "&amp;" in html_decoration.link("", "&")  # since aiogram 3.34
         entities = []
         for data in fields.get("entities" if key == "text" else "caption_entities") or ():
             entity = MessageEntity.model_validate(data)
-            if entity.url:
+            if entity.url and not aiogram_escapes_urls:
                 entity = entity.model_copy(update={"url": escape(entity.url, quote=True)})
             entities.append(entity)
         return html_decoration.unparse(text, entities)
