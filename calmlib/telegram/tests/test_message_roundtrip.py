@@ -14,7 +14,7 @@ from telethon.tl import types
 from telethon.tl.patched import Message, MessageService
 
 from calmlib.telegram.models import TelegramMessage
-from calmlib.telegram.telegram_cache import TelegramCache
+from calmlib.telegram.telegram_cache import TelegramCache, _cleaned_tl_dict
 from calmlib.utils import cleanup_none
 
 DATE = datetime.datetime(2026, 9, 17, 12, 0, tzinfo=datetime.timezone.utc)
@@ -22,9 +22,7 @@ DATE = datetime.datetime(2026, 9, 17, 12, 0, tzinfo=datetime.timezone.utc)
 
 def _stored(message) -> dict:
     """Exactly what _save_messages_to_mongo / _save_messages_to_json store."""
-    data = json.loads(message.to_json())
-    cleanup_none(data, none_entities=(None, [], {}, False, ""))
-    return data
+    return _cleaned_tl_dict(message, none_entities=(None, [], {}, False, ""))
 
 
 def _group_message() -> Message:
@@ -124,6 +122,88 @@ def test_mongo_doc_extra_keys_ignored_and_input_not_mutated():
     restored = TelegramCache.message_from_dict(doc)
     assert restored.id == 42
     assert json.dumps(doc, sort_keys=True) == snapshot
+
+
+def test_empty_bytes_and_required_vectors_still_roundtrip():
+    photo = Message(
+        id=11,
+        peer_id=types.PeerUser(user_id=1),
+        date=DATE,
+        message="photo",
+        media=types.MessageMediaPhoto(
+            photo=types.Photo(
+                id=1,
+                access_hash=2,
+                file_reference=b"",
+                date=DATE,
+                sizes=[],
+                dc_id=2,
+            )
+        ),
+    )
+    stored = _stored(photo)
+    assert stored["media"]["photo"]["file_reference"] == ""
+    assert stored["media"]["photo"]["sizes"] == []
+    assert "has_stickers" not in stored["media"]["photo"]
+    restored = TelegramCache.message_from_dict(stored)
+    assert isinstance(restored.media.photo, types.Photo)
+    assert restored.media.photo.file_reference == b""
+    assert restored.media.photo.sizes == []
+    assert restored.to_dict() == photo.to_dict()
+
+    document = Message(
+        id=12,
+        peer_id=types.PeerUser(user_id=1),
+        date=DATE,
+        message="doc",
+        media=types.MessageMediaDocument(
+            document=types.Document(
+                id=3,
+                access_hash=4,
+                file_reference=b"",
+                date=DATE,
+                mime_type="",
+                size=0,
+                dc_id=2,
+                attributes=[],
+            )
+        ),
+    )
+    stored = _stored(document)
+    assert stored["media"]["document"]["size"] == 0
+    assert stored["media"]["document"]["mime_type"] == ""
+    assert stored["media"]["document"]["attributes"] == []
+    restored = TelegramCache.message_from_dict(stored)
+    assert isinstance(restored.media.document, types.Document)
+    assert restored.media.document.file_reference == b""
+    assert restored.media.document.attributes == []
+    assert restored.media.document.size == 0
+    assert restored.to_dict() == document.to_dict()
+
+
+def test_stored_shape_omits_configured_empty_fields():
+    original = _group_message()
+    stored = _stored(original)
+
+    assert stored["id"] == 42
+    assert stored["message"] == "hello @bob"
+    assert stored["date"]
+    assert "out" not in stored
+    assert "restriction_reason" not in stored
+    assert "quote_entities" not in stored["reply_to"]
+    assert "video_sizes" not in stored["media"]["photo"]
+    assert stored["media"]["photo"]["id"] == 1
+
+    restored = TelegramCache.message_from_dict(stored)
+    assert restored.id == 42
+    assert restored.out is False
+    assert restored.to_dict() == original.to_dict()
+
+    # No empty bytes in this fixture. Encoded b"" is "" and a second
+    # cleanup_none is not idempotent; see test_empty_field_export_roundtrip.
+    again = json.loads(json.dumps(stored))
+    cleanup_none(again, none_entities=(None, [], {}, False, ""))
+    assert again == stored
 
 
 def test_json_cache_file_roundtrip(tmp_path):
